@@ -76,7 +76,38 @@ To see example answers without running anything, open the [demo notebook](exampl
 
 ## How it works
 
-SheetSage copies each CSV into a temporary in-memory SQLite database. For each question, a LangChain agent writes SQL queries to look up the values, SheetSage runs them read-only, and the model turns the results into an answer.
+The app, the LangChain agent and the database run on your computer. The language model runs on the provider's servers, and the agent calls it over the internet. The CSV files themselves are not uploaded, but the first rows of each table and the results of each query are sent to the model. For a small table, that can be all of its rows.
+
+```mermaid
+flowchart TB
+    user([You])
+
+    subgraph local["Your computer"]
+        cli["sheet_sage.py<br/>command-line chat"]
+        agent["LangChain agent<br/>manages the conversation with the model"]
+        tool["query_tables tool<br/>runs read-only SQL"]
+        db[("In-memory SQLite<br/>temporary copy")]
+        csv[/"CSV files"/]
+    end
+
+    subgraph remote["Model provider: OpenAI or OpenRouter"]
+        llm["Language model<br/>gpt-4o-mini"]
+    end
+
+    csv -->|"loaded at startup"| db
+    user <-->|"question / answer"| cli
+    cli <--> agent
+    agent -->|"question, table descriptions, query results"| llm
+    llm -->|"SQL query or final answer"| agent
+    agent <-->|"SQL / rows"| tool
+    tool <--> db
+```
+
+1. At startup, SheetSage copies each CSV into a temporary in-memory SQLite database.
+2. The agent sends your question to the model, along with each table's name, columns, row count and first two rows.
+3. The model replies with a SQL query. It cannot reach your computer, so it can only ask the agent to run it.
+4. The agent runs the query locally, read-only, and sends the resulting rows back to the model.
+5. Steps 3 and 4 repeat if the model needs more data. It then replies with the answer, which SheetSage prints.
 
 ## Project structure
 
