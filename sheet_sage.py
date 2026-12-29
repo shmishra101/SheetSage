@@ -30,6 +30,7 @@ NO_ROWS = (
 MAX_ROWS = 50
 MAX_VALUE_BYTES = 1_000_000
 MAX_STEPS = 25
+REQUEST_TIMEOUT_SECONDS = 120
 QUERY_TIMEOUT_SECONDS = 5
 QUERY_LOCK = threading.Lock()
 
@@ -159,6 +160,7 @@ def build_agent(tables: dict[str, pd.DataFrame], verbose: bool = False):
         base_url=get_base_url(),
         model=MODEL,
         temperature=0,
+        timeout=REQUEST_TIMEOUT_SECONDS,
     )
     return create_agent(
         llm,
