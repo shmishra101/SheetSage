@@ -72,6 +72,8 @@ Questions to try with the sample data:
 
 Enter `exit`, `quit`, or `q` to stop.
 
+To see example answers without running anything, open the [demo notebook](examples/demo.ipynb). To run it yourself, also install Jupyter with `pip install notebook`.
+
 ## How it works
 
 SheetSage reads each CSV into a pandas dataframe and gives the dataframes to a LangChain agent. For each question, the model writes Python to look up the values, SheetSage runs it locally, and the model turns the result into an answer.
@@ -82,6 +84,7 @@ SheetSage reads each CSV into a pandas dataframe and gives the dataframes to a L
 SheetSage/
 ├── .github/              # CI workflow, issue and pull request templates
 ├── data/                 # Fictional sample datasets
+├── examples/             # Demo notebook
 ├── tests/                # Unit tests (no API key needed)
 ├── sheet_sage.py         # Command-line application
 ├── requirements.txt
