@@ -16,7 +16,7 @@ SheetSage is a command-line assistant that answers plain-English questions about
 
 ## Requirements
 
-- Python 3.9 or newer
+- Python 3.11 or newer (check with `python3 --version`)
 - An OpenAI API key or OpenRouter API key
 
 ## Quick start
