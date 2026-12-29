@@ -4,6 +4,10 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import pandas as pd
+from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
+from langchain_core.messages import AIMessage
+
 import sheet_sage
 
 
@@ -83,11 +87,81 @@ class AgentTests(unittest.TestCase):
             with patch("sheet_sage.load_dotenv"):
                 self.assertIsNotNone(sheet_sage.build_agent(tables))
 
-    def test_prompt_lists_tables_and_question(self):
-        prompt = sheet_sage.build_prompt(["a.csv", "b.csv"], "How many?")
-        self.assertIn("df1: a.csv\ndf2: b.csv", prompt)
-        self.assertIn("How many?", prompt)
+    def test_prompt_describes_tables(self):
+        prompt = sheet_sage.build_prompt({"plans.csv": pd.DataFrame({"Price": [9]})})
+        self.assertIn('Table "plans" (1 rows)', prompt)
+        self.assertIn('Columns: "Price"', prompt)
         self.assertIn(sheet_sage.NOT_FOUND, prompt)
+
+    def test_agent_runs_query_and_returns_answer(self):
+        class FakeModel(GenericFakeChatModel):
+            def bind_tools(self, tools, **kwargs):
+                return self
+
+        call = {
+            "name": "query_tables",
+            "args": {"query": 'SELECT "Price" FROM "plans"'},
+            "id": "call-1",
+        }
+        model = FakeModel(
+            messages=iter([AIMessage(content="", tool_calls=[call]), AIMessage("It costs 9.")])
+        )
+        tables = {"plans.csv": pd.DataFrame({"Price": [9]})}
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "test-value"}, clear=True):
+            with patch("sheet_sage.load_dotenv"), patch(
+                "sheet_sage.ChatOpenAI", return_value=model
+            ), patch("sheet_sage.run_query", wraps=sheet_sage.run_query) as run_query:
+                agent = sheet_sage.build_agent(tables)
+                self.assertEqual(sheet_sage.ask(agent, "Price?"), "It costs 9.")
+        run_query.assert_called_once()
+
+
+class QueryTests(unittest.TestCase):
+    def setUp(self):
+        self.connection = sheet_sage.open_database(
+            {"my plans.csv": pd.DataFrame({"Name": ["Seed", "Grove"], "Price": [0, 9]})}
+        )
+        self.addCleanup(self.connection.close)
+
+    def query(self, sql):
+        return sheet_sage.run_query(self.connection, sql)
+
+    def test_select_returns_header_and_rows(self):
+        result = self.query('SELECT "Name", "Price" * 12 AS yearly FROM "my plans" WHERE "Name" LIKE \'gro%\'')
+        self.assertEqual(result, "('Name', 'yearly')\n('Grove', 108)")
+
+    def test_no_rows(self):
+        self.assertEqual(self.query('SELECT * FROM "my plans" WHERE "Price" > 99'), "No matching rows.")
+
+    def test_writes_and_file_access_are_denied(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir) / "other.db"
+            for sql in (
+                'DELETE FROM "my plans"',
+                'DROP TABLE "my plans"',
+                'UPDATE "my plans" SET "Price" = 1',
+                "CREATE TABLE other (a)",
+                f"ATTACH DATABASE '{target}' AS other",
+                f"VACUUM INTO '{target}'",
+                "PRAGMA writable_schema = 1",
+                "SELECT load_extension('x')",
+                "SELECT 1; SELECT 2",
+            ):
+                with self.subTest(sql=sql):
+                    self.assertIn("Query failed", self.query(sql))
+            self.assertFalse(target.exists())
+        self.assertIn("(2,)", self.query('SELECT COUNT(*) FROM "my plans"'))
+
+    def test_large_results_are_cut(self):
+        counting = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 100) SELECT i FROM n"
+        result = self.query(counting)
+        self.assertIn(f"Only the first {sheet_sage.MAX_ROWS} rows", result)
+        self.assertNotIn("(51,)", result)
+
+    def test_endless_query_is_stopped(self):
+        endless = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT COUNT(*) FROM n"
+        with patch("sheet_sage.QUERY_TIMEOUT_SECONDS", 0.1):
+            self.assertIn("Query failed", self.query(endless))
 
 
 if __name__ == "__main__":

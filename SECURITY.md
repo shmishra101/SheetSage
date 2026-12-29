@@ -4,15 +4,15 @@
 
 Security fixes are made on the `main` branch only.
 
-## Known risk: model-generated code
+## How model output is limited
 
-SheetSage uses LangChain's pandas dataframe agent with `allow_dangerous_code=True`. The language model writes Python code, which runs on your machine with your user permissions and no sandbox. A malicious question or CSV file could cause harmful code to run.
+The language model writes SQL, not Python. SheetSage runs it on an in-memory SQLite copy of your CSV files and allows only reads. Changing data, opening other database files, and loading extensions are blocked, and long-running queries are stopped. Your original CSV files are never modified.
 
-- Use only questions and CSV files you trust.
-- Run SheetSage in a container or virtual machine when that is not possible.
-- Do not expose it as a public or shared service.
+## Known risks
 
-Questions and dataset contents are also sent to the configured model provider. Do not use confidential data unless your agreement with that provider allows it.
+- Questions, column names, and table contents are sent to the configured model provider. Do not use confidential data unless your agreement with that provider allows it.
+- Text inside a CSV file can mislead the model into giving a wrong answer. Use files you trust and check important answers.
+- SheetSage has no user accounts or access control. Anyone who can use a running copy can read all the loaded files.
 
 ## Reporting a vulnerability
 
