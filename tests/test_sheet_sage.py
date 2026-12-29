@@ -94,8 +94,11 @@ class AgentTests(unittest.TestCase):
         self.assertIn(sheet_sage.NOT_FOUND, prompt)
 
     def test_agent_runs_query_and_returns_answer(self):
+        tool_choices = []
+
         class FakeModel(GenericFakeChatModel):
-            def bind_tools(self, tools, **kwargs):
+            def bind_tools(self, tools, tool_choice=None, **kwargs):
+                tool_choices.append(tool_choice)
                 return self
 
         call = {
@@ -114,6 +117,8 @@ class AgentTests(unittest.TestCase):
                 agent = sheet_sage.build_agent(tables)
                 self.assertEqual(sheet_sage.ask(agent, "Price?"), "It costs 9.")
         run_query.assert_called_once()
+        # The first reply must be a query; after that the model may answer.
+        self.assertEqual(tool_choices, ["any", None])
 
 
 class QueryTests(unittest.TestCase):
@@ -131,7 +136,7 @@ class QueryTests(unittest.TestCase):
         self.assertEqual(result, "('Name', 'yearly')\n('Grove', 108)")
 
     def test_no_rows(self):
-        self.assertEqual(self.query('SELECT * FROM "my plans" WHERE "Price" > 99'), "No matching rows.")
+        self.assertEqual(self.query('SELECT * FROM "my plans" WHERE "Price" > 99'), sheet_sage.NO_ROWS)
 
     def test_writes_and_file_access_are_denied(self):
         with tempfile.TemporaryDirectory() as temp_dir:
