@@ -4,8 +4,8 @@
 
 SheetSage is a command-line assistant that answers plain-English questions about your CSV files, using LangChain and OpenAI-compatible models.
 
-> [!WARNING]
-> SheetSage runs Python code written by the language model on your machine, without a sandbox. Use only CSV files you trust, and use a container or virtual machine for anything else. See [SECURITY.md](SECURITY.md).
+> [!NOTE]
+> The model can only run read-only SQL on a temporary copy of your CSV files. Your questions and data are still sent to the model provider. See [SECURITY.md](SECURITY.md).
 
 ## Features
 
@@ -62,7 +62,7 @@ Or point it at your own folder of CSV files:
 python sheet_sage.py path/to/folder
 ```
 
-Add `--verbose` to see the agent's steps.
+Add `--verbose` to see the SQL queries.
 
 Questions to try with the sample data:
 
@@ -76,38 +76,7 @@ To see example answers without running anything, open the [demo notebook](exampl
 
 ## How it works
 
-The app, the LangChain agent and the dataframes run on your computer. The language model runs on the provider's servers, and the agent calls it over the internet. The CSV files themselves are not uploaded, but the first rows of each table and the results of the model's code are sent to the model. For a small table, that can be all of its rows.
-
-```mermaid
-flowchart TB
-    user([You])
-
-    subgraph local["Your computer"]
-        cli["sheet_sage.py<br/>command-line chat"]
-        agent["LangChain dataframe agent<br/>manages the conversation with the model"]
-        tool["Python tool<br/>runs the model's code, no sandbox"]
-        df[("pandas dataframes<br/>in memory")]
-        csv[/"CSV files"/]
-    end
-
-    subgraph remote["Model provider: OpenAI or OpenRouter"]
-        llm["Language model<br/>gpt-4o-mini"]
-    end
-
-    csv -->|"loaded at startup"| df
-    user <-->|"question / answer"| cli
-    cli <--> agent
-    agent -->|"question, first rows, code results"| llm
-    llm -->|"Python code or final answer"| agent
-    agent <-->|"code / result"| tool
-    tool <--> df
-```
-
-1. At startup, SheetSage loads each CSV into a pandas dataframe.
-2. The agent sends your question to the model, along with the file names and the first five rows of each table.
-3. If it needs more data, the model replies with Python code. It cannot reach your computer, so it can only ask the agent to run it.
-4. The agent runs the code on your computer and sends the result back to the model.
-5. Steps 3 and 4 repeat if needed. The model then replies with the answer, which SheetSage prints.
+SheetSage copies each CSV into a temporary in-memory SQLite database. For each question, a LangChain agent writes SQL queries to look up the values, SheetSage runs them read-only, and the model turns the results into an answer.
 
 ## Project structure
 
@@ -131,7 +100,7 @@ SheetSage/
 
 - Each question is independent. Earlier questions are not remembered.
 - Answers can be wrong. Check important ones against the CSV files.
-- The agent depends on `langchain-experimental`, which is no longer actively maintained.
+- Each query returns at most 50 rows to the model and stops after 5 seconds.
 
 ## Testing
 
