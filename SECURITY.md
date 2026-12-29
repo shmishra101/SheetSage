@@ -10,7 +10,7 @@ The language model writes SQL, not Python. SheetSage runs it on an in-memory SQL
 
 ## Known risks
 
-- Questions, column names, and table contents are sent to the configured model provider. Do not use confidential data unless your agreement with that provider allows it.
+- Questions, column names, and table contents are sent to the configured model provider, unless you use a local model on your own machine. Do not use confidential data unless your agreement with that provider allows it.
 - Text inside a CSV file can mislead the model into giving a wrong answer. Use files you trust and check important answers.
 - SheetSage has no user accounts or access control. Anyone who can use a running copy can read all the loaded files.
 

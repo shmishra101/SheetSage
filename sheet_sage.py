@@ -20,6 +20,7 @@ DEFAULT_DATA_DIR = PROJECT_DIR / "data"
 MODEL = "gpt-4o-mini"
 OPENAI_API_URL = "https://api.openai.com/v1"
 OPENROUTER_API_URL = "https://openrouter.ai/api/v1"
+LOCAL_API_URL = "http://localhost:11434/v1"  # Ollama's default address
 
 NOT_FOUND = "I could not find that in the loaded files."
 NO_ROWS = (
@@ -48,10 +49,16 @@ def get_api_key(base_dir: Path) -> str:
     load_dotenv(base_dir / ".envrc")
     load_dotenv(base_dir / ".env")
 
+    if os.getenv("LOCAL_MODEL"):
+        # Never send a cloud key to the local server. Most ignore the key, but
+        # the client requires a value.
+        return os.getenv("LOCAL_API_KEY") or "not-needed"
+
     api_key = os.getenv("OPENAI_ROUTER_KEY") or os.getenv("OPENAI_API_KEY")
     if not api_key:
         raise ValueError(
-            "No API key found. Set OPENAI_ROUTER_KEY or OPENAI_API_KEY in your environment or .env file."
+            "No model configured. Set OPENAI_ROUTER_KEY, OPENAI_API_KEY or LOCAL_MODEL "
+            "in your environment or .env file."
         )
     return api_key
 
@@ -62,9 +69,16 @@ def get_base_url() -> str:
     The OpenAI endpoint is explicit because the OpenAI client would otherwise
     pick up OPENAI_BASE_URL and send an OpenAI key to OpenRouter.
     """
+    if os.getenv("LOCAL_MODEL"):
+        return os.getenv("LOCAL_BASE_URL") or LOCAL_API_URL
     if os.getenv("OPENAI_ROUTER_KEY"):
         return os.getenv("OPENAI_BASE_URL") or OPENROUTER_API_URL
     return OPENAI_API_URL
+
+
+def get_model() -> str:
+    """Return the local model name if one is set, otherwise the cloud model."""
+    return os.getenv("LOCAL_MODEL") or MODEL
 
 
 def open_database(tables: dict[str, pd.DataFrame]) -> sqlite3.Connection:
@@ -158,7 +172,7 @@ def build_agent(tables: dict[str, pd.DataFrame], verbose: bool = False):
     llm = ChatOpenAI(
         api_key=get_api_key(PROJECT_DIR),
         base_url=get_base_url(),
-        model=MODEL,
+        model=get_model(),
         temperature=0,
         timeout=REQUEST_TIMEOUT_SECONDS,
     )
@@ -211,13 +225,21 @@ def main() -> None:
     parser.add_argument(
         "-v", "--verbose", action="store_true", help="show the SQL queries"
     )
+    parser.add_argument(
+        "--local-model",
+        metavar="NAME",
+        help="use this model from a local server, such as Ollama, instead of a cloud provider",
+    )
     args = parser.parse_args()
+    if args.local_model:
+        os.environ["LOCAL_MODEL"] = args.local_model
 
     try:
         tables = load_tables(args.data_dir)
         agent = build_agent(tables, verbose=args.verbose)
     except (FileNotFoundError, ValueError, sqlite3.Error) as exc:
         parser.error(str(exc))
+    print(f"Model: {get_model()} at {get_base_url()}")
     chat(agent, list(tables))
 
 

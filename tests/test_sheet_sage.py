@@ -1,6 +1,9 @@
+import json
 import os
 import tempfile
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
@@ -41,7 +44,7 @@ class ApiKeyTests(unittest.TestCase):
     def test_get_api_key_raises_when_missing(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             with patch.dict(os.environ, {}, clear=True):
-                with self.assertRaisesRegex(ValueError, "No API key found"):
+                with self.assertRaisesRegex(ValueError, "No model configured"):
                     sheet_sage.get_api_key(Path(temp_dir))
 
 
@@ -62,6 +65,65 @@ class BaseUrlTests(unittest.TestCase):
         env = {"OPENAI_ROUTER_KEY": "value", "OPENAI_BASE_URL": "https://example.test/v1"}
         with patch.dict(os.environ, env, clear=True):
             self.assertEqual(sheet_sage.get_base_url(), "https://example.test/v1")
+
+
+class LocalModelTests(unittest.TestCase):
+    CLOUD_KEYS = {"OPENAI_API_KEY": "openai-value", "OPENAI_ROUTER_KEY": "openrouter-value"}
+
+    def test_local_model_takes_priority_and_hides_cloud_keys(self):
+        env = {**self.CLOUD_KEYS, "LOCAL_MODEL": "llama"}
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with patch.dict(os.environ, env, clear=True):
+                self.assertEqual(sheet_sage.get_api_key(Path(temp_dir)), "not-needed")
+                self.assertEqual(sheet_sage.get_base_url(), sheet_sage.LOCAL_API_URL)
+                self.assertEqual(sheet_sage.get_model(), "llama")
+
+    def test_local_server_settings(self):
+        env = {
+            "LOCAL_MODEL": "llama",
+            "LOCAL_BASE_URL": "http://localhost:1234/v1",
+            "LOCAL_API_KEY": "local-value",
+        }
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with patch.dict(os.environ, env, clear=True):
+                self.assertEqual(sheet_sage.get_api_key(Path(temp_dir)), "local-value")
+                self.assertEqual(sheet_sage.get_base_url(), "http://localhost:1234/v1")
+
+    def test_cloud_model_is_the_default(self):
+        with patch.dict(os.environ, self.CLOUD_KEYS, clear=True):
+            self.assertEqual(sheet_sage.get_model(), sheet_sage.MODEL)
+
+    def test_agent_calls_only_the_local_server(self):
+        requests = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                requests.append((self.path, self.headers["Authorization"], body["model"]))
+                self.send_response(500)
+                self.send_header("Content-Length", "0")
+                self.send_header("x-should-retry", "false")
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+
+        env = {
+            **self.CLOUD_KEYS,
+            "LOCAL_MODEL": "llama",
+            "LOCAL_BASE_URL": f"http://127.0.0.1:{server.server_port}/v1",
+        }
+        tables = sheet_sage.load_tables(sheet_sage.DEFAULT_DATA_DIR)
+        with patch.dict(os.environ, env, clear=True), patch("sheet_sage.load_dotenv"):
+            agent = sheet_sage.build_agent(tables)
+            with self.assertRaises(Exception):
+                sheet_sage.ask(agent, "Hello?")
+        self.assertEqual(requests[0], ("/v1/chat/completions", "Bearer not-needed", "llama"))
 
 
 class TableTests(unittest.TestCase):
