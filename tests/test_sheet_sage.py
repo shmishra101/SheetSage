@@ -188,9 +188,25 @@ class TableTests(unittest.TestCase):
     def test_columns_that_differ_only_in_case_are_renamed(self):
         self.assertEqual(list(self.read("Name,name,NAME\n1,2,3\n")), ["Name", "name_2", "NAME_3"])
 
-    def test_unreadable_file_is_named_in_the_error(self):
-        with self.assertRaisesRegex(ValueError, "t.csv"):
-            self.read("Café\n1\n", encoding="cp1252")
+    def test_files_and_folders_can_be_mixed(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            extra = Path(temp_dir) / "EXTRA.CSV"
+            extra.write_text("a\n1\n", encoding="utf-8")
+            tables = sheet_sage.load_tables(
+                sheet_sage.DEFAULT_DATA_DIR / "app_plans.csv", Path(temp_dir)
+            )
+        self.assertEqual(list(tables), ["app_plans.csv", "EXTRA.CSV"])
+
+    def test_duplicate_names_and_missing_paths_raise(self):
+        with self.assertRaisesRegex(ValueError, "Two files"):
+            sheet_sage.load_tables(sheet_sage.DEFAULT_DATA_DIR, sheet_sage.DEFAULT_DATA_DIR)
+        with tempfile.TemporaryDirectory() as temp_dir:
+            clash = Path(temp_dir) / "APP_PLANS.csv"
+            clash.write_text("a\n1\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Two files"):
+                sheet_sage.load_tables(sheet_sage.DEFAULT_DATA_DIR, clash)
+        with self.assertRaisesRegex(FileNotFoundError, "No such file"):
+            sheet_sage.load_tables(Path("missing.csv"))
 
 
 class AgentTests(unittest.TestCase):
@@ -202,11 +218,11 @@ class AgentTests(unittest.TestCase):
 
     def test_prompt_describes_tables(self):
         prompt = sheet_sage.build_prompt(
-            {"plans.csv": pd.DataFrame({"Price": [9], "Notes": ["x" * 10_000]})}
+            {"plans.csv": pd.DataFrame({"Price": [9], "Notes": ["x" * 10_000]})}, "Be brief."
         )
         self.assertIn('Table "plans" (1 rows)', prompt)
         self.assertIn('Columns: "Price" (number), "Notes" (text)', prompt)
-        self.assertIn(sheet_sage.NOT_FOUND, prompt)
+        self.assertTrue(prompt.startswith("Be brief."))
         self.assertLess(len(prompt), 3_000)
 
     def test_agent_runs_query_and_returns_answer(self):
@@ -235,6 +251,29 @@ class AgentTests(unittest.TestCase):
         run_query.assert_called_once()
         # The first reply must be a query; after that the model may answer.
         self.assertEqual(tool_choices, ["any", None])
+
+    def test_prompt_and_question_reach_the_model(self):
+        instructions = 'Reply as JSON like {"answer": 1}.'
+        tables = {"{odd} name.csv": pd.DataFrame({"a": [1]}), "b.csv": pd.DataFrame({"a": [2]})}
+        seen = []
+
+        class FakeModel(GenericFakeChatModel):
+            def bind_tools(self, tools, **kwargs):
+                return self
+
+            def _generate(self, messages, *args, **kwargs):
+                seen.extend(messages)
+                return super()._generate(messages, *args, **kwargs)
+
+        model = FakeModel(messages=iter([AIMessage("Done.")]))
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "test-value"}, clear=True):
+            with patch("sheet_sage.load_dotenv"), patch("sheet_sage.ChatOpenAI", return_value=model):
+                agent = sheet_sage.build_agent(tables, instructions=instructions)
+                self.assertEqual(sheet_sage.ask(agent, "How {many}?"), "Done.")
+        self.assertEqual(seen[0].type, "system")
+        self.assertIn(instructions, seen[0].content)
+        self.assertIn('Table "{odd} name"', seen[0].content)
+        self.assertEqual(seen[1].content, "How {many}?")
 
 
 class QueryTests(unittest.TestCase):
@@ -321,6 +360,143 @@ class QueryTests(unittest.TestCase):
         endless = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT COUNT(*) FROM n"
         with patch("sheet_sage.QUERY_TIMEOUT_SECONDS", 0.1):
             self.assertIn("Query failed", self.query(endless))
+
+
+class PromptTests(unittest.TestCase):
+    def test_bundled_prompts_load(self):
+        for name in ("default", "customer_support", "data_analyst"):
+            self.assertTrue(sheet_sage.load_instructions(name))
+
+    def test_custom_file(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "mine.txt"
+            path.write_text("Réponds en français.\n", encoding="utf-8")
+            self.assertEqual(sheet_sage.load_instructions(str(path)), "Réponds en français.")
+
+    def test_empty_file_raises(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "empty.txt"
+            path.write_text(" \n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "empty"):
+                sheet_sage.load_instructions(str(path))
+
+    def test_file_that_is_not_utf8_is_named_in_the_error(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "mine.txt"
+            path.write_text("Réponds en français.", encoding="utf-16")
+            with self.assertRaisesRegex(ValueError, "mine.txt.*UTF-8"):
+                sheet_sage.load_instructions(str(path))
+
+    def test_command_uses_the_given_files_and_prompt(self):
+        seen = []
+
+        class FakeModel(GenericFakeChatModel):
+            def bind_tools(self, tools, **kwargs):
+                return self
+
+            def _generate(self, messages, *args, **kwargs):
+                seen.extend(messages)
+                return super()._generate(messages, *args, **kwargs)
+
+        model = FakeModel(messages=iter([AIMessage("It costs 1.5.")]))
+        with tempfile.TemporaryDirectory() as temp_dir:
+            sales = Path(temp_dir) / "sales.csv"
+            sales.write_text("name;price\nSeed;1,50\n", encoding="utf-8")
+            prompt = Path(temp_dir) / "mine.txt"
+            prompt.write_text("Answer like a pirate.", encoding="utf-8")
+            argv = ["sheet_sage.py", str(sales), "--prompt", str(prompt)]
+            with patch("sys.argv", argv), patch("sheet_sage.load_dotenv"), patch(
+                "sheet_sage.ChatOpenAI", return_value=model
+            ), patch.dict(os.environ, {"OPENAI_API_KEY": "test-value"}, clear=True), patch(
+                "builtins.input", side_effect=["How much is the seed?", "exit"]
+            ), patch("builtins.print") as output:
+                sheet_sage.main()
+        self.assertTrue(seen[0].content.startswith("Answer like a pirate."))
+        self.assertIn('Table "sales" (1 rows)', seen[0].content)
+        self.assertEqual(seen[1].content, "How much is the seed?")
+        output.assert_any_call("It costs 1.5.")
+
+    def test_unknown_name_lists_bundled_prompts(self):
+        with self.assertRaisesRegex(FileNotFoundError, "customer_support, data_analyst, default"):
+            sheet_sage.load_instructions("missing")
+
+
+class CsvFormatTests(unittest.TestCase):
+    def read(self, data):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "table.csv"
+            path.write_bytes(data)
+            return sheet_sage.read_csv(path)
+
+    def test_separators_and_encodings(self):
+        cases = {
+            "comma": "name,price\nCafé,1\n".encode(),
+            "semicolon": "name;price\nCafé;1\n".encode(),
+            "tab": "name\tprice\nCafé\t1\n".encode(),
+            "pipe": "name|price\nCafé|1\n".encode(),
+            "excel utf-8": "name,price\r\nCafé,1\r\n".encode("utf-8-sig"),
+            "windows": "name;price\r\nCafé;1\r\n".encode("cp1252"),
+            "utf-16": "name\tprice\nCafé\t1\n".encode("utf-16"),
+            "quoted": 'name,"price"\n"Café",1\n'.encode(),
+        }
+        for label, data in cases.items():
+            with self.subTest(label):
+                table = self.read(data)
+                self.assertEqual(list(table.columns), ["name", "price"])
+                self.assertEqual(table.iloc[0].tolist(), ["Café", 1])
+
+    def rows(self, text):
+        table = self.read(text.encode())
+        return [list(table.columns), *table.values.tolist()]
+
+    def test_header_that_makes_the_separator_hard_to_find(self):
+        cases = {
+            '"Price\n(EUR)";name;qty\n5;Seed;2\n': [["Price\n(EUR)", "name", "qty"], [5, "Seed", 2]],
+            "Artikel;Preis, netto\nSeed;1,50\n": [["Artikel", "Preis, netto"], ["Seed", 1.5]],
+            "\n \r\nname;price\nSeed;1\n": [["name", "price"], ["Seed", 1]],
+            "sep=;\r\nname;price\r\nSeed;1\r\n": [["name", "price"], ["Seed", 1]],
+            "note\nhello, world\n": [["note"], ["hello, world"]],
+            "a,b,c\n1,2,3\n4,5\n6\n": [["a", "b", "c"], [1, 2, 3], [4, 5, None], [6, None, None]],
+            "a,b\n1,x;y;z,\n": [["a", "b"], [1, "x;y;z"]],
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                rows = [[None if pd.isna(v) else v for v in row] for row in self.rows(text)]
+                self.assertEqual(rows, expected)
+
+    def test_decimal_commas(self):
+        cases = {
+            "a;b\n1,50;x\n1.234,5;y\n-2;z\n": [1.5, 1234.5, -2],
+            "a;b\n1.234;0,5\n2.000;1,5\n": [1234, 2000],  # Column b shows the format.
+            "a;b\n1.5;x\n2.25;y\n": [1.5, 2.25],
+            "a\tb\n1,234\tx\n5,678\ty\n": ["1,234", "5,678"],  # Could mean either.
+            'a,b\n"1,50",x\n': ["1,50"],
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual([row[0] for row in self.rows(text)[1:]], expected)
+
+    def test_unsuitable_files_are_rejected(self):
+        cases = {
+            "spreadsheet": b"PK\x03\x04rest",
+            "binary": b"a,b\n\x00,1\n",
+            "damaged utf-8": "name\nCafé\n".encode() + b"\xff\n",
+            "extra values": b"a,b\n1,2,3\n",
+        }
+        for label, data in cases.items():
+            with self.subTest(label), self.assertRaisesRegex(ValueError, "table.csv"):
+                self.read(data)
+
+    def test_header_text_containing_another_separator(self):
+        table = self.read(b'name;"a, b, c";price, EUR\nSeed;1;2\n')
+        self.assertEqual(list(table.columns), ["name", "a, b, c", "price, EUR"])
+
+    def test_single_column(self):
+        self.assertEqual(self.read(b"name\nSeed\n")["name"].tolist(), ["Seed"])
+
+    def test_unreadable_file_is_named_in_the_error(self):
+        with self.assertRaisesRegex(ValueError, "table.csv"):
+            self.read(b"")
 
 
 if __name__ == "__main__":

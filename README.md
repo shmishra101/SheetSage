@@ -9,7 +9,9 @@ SheetSage is a command-line assistant that answers plain-English questions about
 
 ## Features
 
-- Loads every CSV file in a folder and answers questions across them
+- Answers questions across any CSV files or folders you give it
+- Detects common separators and encodings, including Excel exports
+- Lets you choose a bundled prompt or write your own
 - Works with OpenAI, OpenRouter, or a model running on your own machine
 - Is instructed to say so when the answer is not in your files
 - Includes small, fictional sample datasets to try
@@ -59,21 +61,13 @@ Start the assistant with the sample data:
 python sheet_sage.py
 ```
 
-Or point it at your own folder of CSV files:
-
-```bash
-python sheet_sage.py path/to/folder
-```
-
-Add `--verbose` to see the SQL queries.
-
 Questions to try with the sample data:
 
 - `How much does a backpack repair cost?`
 - `When is the library open on Saturday?`
 - `How much storage does the Grove plan include?`
 
-Enter `exit`, `quit`, or `q` to stop.
+Enter `exit`, `quit`, or `q` to stop. Add `--verbose` to see the SQL queries.
 
 To see example answers without running anything, open the [demo notebook](examples/demo.ipynb). To run it yourself, also install Jupyter with `pip install notebook`.
 
@@ -91,6 +85,37 @@ To make it the default, set `LOCAL_MODEL` in `.env` instead. No API key is neede
 Other servers with an OpenAI-compatible API, such as LM Studio, llama.cpp and vLLM, work by setting `LOCAL_BASE_URL`, for example `http://localhost:1234/v1`.
 
 The model must support tool calling. Small models are much less accurate than cloud models: they can miss answers that are in your files. Use the largest one your computer can run comfortably, and check it with questions you know the answers to.
+
+## Use your own data and prompt
+
+Pass any mix of CSV files and folders:
+
+```bash
+python sheet_sage.py sales.csv path/to/folder
+```
+
+Each file needs a header row and a unique name. Comma, semicolon, tab and pipe separators are detected, as are UTF-8, UTF-16 and Windows-1252 encodings. Decimal commas, such as `1.234,50`, are understood in files separated by semicolons or tabs. Excel workbooks must be exported as CSV first.
+
+The prompt sets the assistant's role, tone and rules. Choose a bundled one with `--prompt`:
+
+| Name | Use it for |
+| --- | --- |
+| `default` | Short, conversational answers |
+| `customer_support` | Replies ready to send to a customer |
+| `data_analyst` | Calculated results with a short explanation |
+
+```bash
+python sheet_sage.py sales.csv --prompt data_analyst
+```
+
+To write your own, copy a file from [prompts/](prompts/), edit it, and pass its path:
+
+```bash
+cp prompts/default.txt my_prompt.txt
+python sheet_sage.py sales.csv --prompt my_prompt.txt
+```
+
+Your file replaces the bundled prompt completely, so keep the rules about using only the tables unless you want to change them. SheetSage adds the table descriptions and SQL guidance for you.
 
 ## How it works
 
@@ -122,7 +147,7 @@ flowchart TB
 ```
 
 1. At startup, SheetSage copies each CSV into a temporary in-memory SQLite database.
-2. The agent sends your question to the model, along with each table's name, columns, row count and first two rows.
+2. The agent sends your question to the model, along with the prompt and each table's name, columns, row count and first two rows.
 3. The model replies with a SQL query. It cannot open your files itself, so it can only ask the agent to run it.
 4. The agent runs the query locally, read-only, and sends the resulting rows back to the model.
 5. Steps 3 and 4 repeat if the model needs more data. It then replies with the answer, which SheetSage prints.
@@ -134,6 +159,7 @@ SheetSage/
 ├── .github/              # CI workflow, issue and pull request templates
 ├── data/                 # Fictional sample datasets
 ├── examples/             # Demo notebook
+├── prompts/              # Bundled prompts
 ├── tests/                # Unit tests (no API key needed)
 ├── sheet_sage.py         # Command-line application
 ├── requirements.txt
