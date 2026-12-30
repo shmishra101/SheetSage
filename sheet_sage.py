@@ -11,6 +11,7 @@ from pathlib import Path
 import pandas as pd
 from dotenv import load_dotenv
 from langchain.agents import create_agent
+from langchain.agents.middleware import wrap_model_call
 from langchain_openai import ChatOpenAI
 
 PROJECT_DIR = Path(__file__).resolve().parent
@@ -21,10 +22,15 @@ OPENAI_API_URL = "https://api.openai.com/v1"
 OPENROUTER_API_URL = "https://openrouter.ai/api/v1"
 
 NOT_FOUND = "I could not find that in the loaded files."
+NO_ROWS = (
+    "No matching rows. Before giving up, search for one word at a time in every text "
+    "column, or read the whole table."
+)
 
 MAX_ROWS = 50
 MAX_VALUE_BYTES = 1_000_000
 MAX_STEPS = 25
+REQUEST_TIMEOUT_SECONDS = 120
 QUERY_TIMEOUT_SECONDS = 5
 QUERY_LOCK = threading.Lock()
 
@@ -97,7 +103,7 @@ def run_query(connection: sqlite3.Connection, query: str) -> str:
             connection.set_progress_handler(None, 0)
 
     if not rows:
-        return "No matching rows."
+        return NO_ROWS
     lines = [str(tuple(column[0] for column in cursor.description))]
     lines += [str(row) for row in rows[:MAX_ROWS]]
     if len(rows) > MAX_ROWS:
@@ -127,6 +133,17 @@ def build_prompt(tables: dict[str, pd.DataFrame]) -> str:
     )
 
 
+@wrap_model_call
+def require_lookup(request, handler):
+    """Make the model query the tables before it answers a new question.
+
+    Without this, it sometimes says the answer is missing without looking.
+    """
+    if request.messages[-1].type == "human":
+        request = request.override(tool_choice="any")
+    return handler(request)
+
+
 def build_agent(tables: dict[str, pd.DataFrame], verbose: bool = False):
     """Create an agent that can query the loaded tables."""
     connection = open_database(tables)
@@ -143,8 +160,14 @@ def build_agent(tables: dict[str, pd.DataFrame], verbose: bool = False):
         base_url=get_base_url(),
         model=MODEL,
         temperature=0,
+        timeout=REQUEST_TIMEOUT_SECONDS,
     )
-    return create_agent(llm, tools=[query_tables], system_prompt=build_prompt(tables))
+    return create_agent(
+        llm,
+        tools=[query_tables],
+        system_prompt=build_prompt(tables),
+        middleware=[require_lookup],
+    )
 
 
 def ask(agent, question: str) -> str:
