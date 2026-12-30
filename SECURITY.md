@@ -6,7 +6,7 @@ Security fixes are made on the `main` branch only.
 
 ## How model output is limited
 
-The language model writes SQL, not Python. SheetSage runs it on an in-memory SQLite copy of your CSV files and allows only reads. Changing data, opening other database files, and loading extensions are blocked, and long-running queries are stopped. Your original CSV files are never modified.
+The language model writes SQL, not Python. SheetSage runs it on an in-memory SQLite copy of your CSV files and allows only reads. Changing data, opening other database files, and loading extensions are blocked, long-running queries are stopped, and the size of each result is limited. Your original CSV files are never modified.
 
 ## Known risks
 

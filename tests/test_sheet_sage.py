@@ -95,6 +95,7 @@ class LocalModelTests(unittest.TestCase):
 
     def test_agent_calls_only_the_local_server(self):
         requests = []
+        proxied = []
 
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self):
@@ -108,15 +109,24 @@ class LocalModelTests(unittest.TestCase):
             def log_message(self, *args):
                 pass
 
-        server = HTTPServer(("127.0.0.1", 0), Handler)
-        self.addCleanup(server.server_close)
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        self.addCleanup(server.shutdown)
+        class ProxyHandler(Handler):
+            def do_POST(self):
+                proxied.append(self.path)
+                self.send_error(502)
+
+        server, proxy = (HTTPServer(("127.0.0.1", 0), h) for h in (Handler, ProxyHandler))
+        for each in (server, proxy):
+            self.addCleanup(each.server_close)
+            threading.Thread(target=each.serve_forever, daemon=True).start()
+            self.addCleanup(each.shutdown)
 
         env = {
             **self.CLOUD_KEYS,
             "LOCAL_MODEL": "llama",
             "LOCAL_BASE_URL": f"http://127.0.0.1:{server.server_port}/v1",
+            "HTTP_PROXY": f"http://127.0.0.1:{proxy.server_port}",
+            "http_proxy": f"http://127.0.0.1:{proxy.server_port}",
+            "OPENAI_PROXY": f"http://127.0.0.1:{proxy.server_port}",
         }
         tables = sheet_sage.load_tables(sheet_sage.DEFAULT_DATA_DIR)
         with patch.dict(os.environ, env, clear=True), patch("sheet_sage.load_dotenv"):
@@ -124,6 +134,15 @@ class LocalModelTests(unittest.TestCase):
             with self.assertRaises(Exception):
                 sheet_sage.ask(agent, "Hello?")
         self.assertEqual(requests[0], ("/v1/chat/completions", "Bearer not-needed", "llama"))
+        self.assertEqual(proxied, [])
+
+    def test_empty_local_model_does_not_fall_back_to_the_cloud(self):
+        for name in ("", " "):
+            with self.subTest(name=name), patch("sys.argv", ["sheet_sage.py", "--local-model", name]):
+                with patch("sheet_sage.build_agent") as build_agent, patch("sys.stderr"):
+                    with self.assertRaises(SystemExit):
+                        sheet_sage.main()
+                build_agent.assert_not_called()
 
 
 class TableTests(unittest.TestCase):
@@ -141,6 +160,38 @@ class TableTests(unittest.TestCase):
             with self.assertRaisesRegex(FileNotFoundError, "No CSV files"):
                 sheet_sage.load_tables(Path(temp_dir))
 
+    def read(self, text, encoding="utf-8"):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "t.csv"
+            path.write_text(text, encoding=encoding)
+            return sheet_sage.read_csv(path)
+
+    def query(self, text, sql):
+        connection = sheet_sage.open_database({"t.csv": self.read(text)})
+        self.addCleanup(connection.close)
+        return sheet_sage.run_query(connection, sql)
+
+    def test_text_values_are_kept_as_written(self):
+        for value in ("02139", "NA", "None", "True", "+4412", "1E5", "12345678901234567890"):
+            with self.subTest(value=value):
+                result = self.query(f"Code\n{value}\n", f"SELECT * FROM t WHERE Code = '{value}'")
+                self.assertEqual(result, f"('Code',)\n('{value}',)")
+
+    def test_plain_numbers_are_converted(self):
+        text = "id,price,small\n1,1.50,1.2e-05\n,-2,.5\n9223372036854775807,,3\n"
+        self.assertEqual(
+            self.query(text, "SELECT * FROM t"),
+            "('id', 'price', 'small')\n(1, 1.5, 1.2e-05)\n(None, -2.0, 0.5)\n"
+            "(9223372036854775807, None, 3.0)",
+        )
+
+    def test_columns_that_differ_only_in_case_are_renamed(self):
+        self.assertEqual(list(self.read("Name,name,NAME\n1,2,3\n")), ["Name", "name_2", "NAME_3"])
+
+    def test_unreadable_file_is_named_in_the_error(self):
+        with self.assertRaisesRegex(ValueError, "t.csv"):
+            self.read("Café\n1\n", encoding="cp1252")
+
 
 class AgentTests(unittest.TestCase):
     def test_build_agent_with_sample_data(self):
@@ -150,10 +201,13 @@ class AgentTests(unittest.TestCase):
                 self.assertIsNotNone(sheet_sage.build_agent(tables))
 
     def test_prompt_describes_tables(self):
-        prompt = sheet_sage.build_prompt({"plans.csv": pd.DataFrame({"Price": [9]})})
+        prompt = sheet_sage.build_prompt(
+            {"plans.csv": pd.DataFrame({"Price": [9], "Notes": ["x" * 10_000]})}
+        )
         self.assertIn('Table "plans" (1 rows)', prompt)
-        self.assertIn('Columns: "Price"', prompt)
+        self.assertIn('Columns: "Price" (number), "Notes" (text)', prompt)
         self.assertIn(sheet_sage.NOT_FOUND, prompt)
+        self.assertLess(len(prompt), 3_000)
 
     def test_agent_runs_query_and_returns_answer(self):
         tool_choices = []
@@ -224,6 +278,44 @@ class QueryTests(unittest.TestCase):
         result = self.query(counting)
         self.assertIn(f"Only the first {sheet_sage.MAX_ROWS} rows", result)
         self.assertNotIn("(51,)", result)
+
+    def test_misspelled_name_is_an_error(self):
+        for sql in ('SELECT "Prices" FROM "my plans"', 'SELECT * FROM "my plans" WHERE "Nme" LIKE \'%a%\''):
+            with self.subTest(sql=sql):
+                self.assertIn("no such column", self.query(sql))
+
+    def test_quotes_in_text_and_comments_are_left_alone(self):
+        for sql, expected in {
+            """SELECT 'say "hi", it''s' AS a""": """say "hi", it's""",
+            'SELECT 1 -- don\'t "stop\n + 1 AS "total ""x"""': "(2,)",
+            'SELECT /* it\'s "ok" */ "Price" FROM [my plans] WHERE `Name` = \'Grove\'': "(9,)",
+        }.items():
+            with self.subTest(sql=sql):
+                self.assertIn(expected, self.query(sql).replace("\\'", "'"))
+
+    def test_like_ignores_case_in_every_alphabet(self):
+        for sql in (
+            "SELECT 'École' LIKE '%éCOLE%'",
+            "SELECT 'МОСКВА' LIKE 'москв_'",
+            "SELECT '50% Off' LIKE '50!% o%' ESCAPE '!'",
+            "SELECT 125 LIKE '12%'",
+        ):
+            with self.subTest(sql=sql):
+                self.assertTrue(self.query(sql).endswith("(1,)"))
+        self.assertTrue(self.query("SELECT NULL LIKE 'a'").endswith("(None,)"))
+
+    def test_result_size_is_limited(self):
+        counting = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 40) "
+        result = self.query(counting + "SELECT hex(zeroblob(400000)) FROM n")
+        self.assertIn("[cut, 800000 characters in total]", result)
+        self.assertIn("Narrow the query", result)
+        self.assertLess(len(result), sheet_sage.MAX_RESULT_CHARS + 1_000)
+
+        wide = ", ".join(["zeroblob(1000000)"] * (sheet_sage.MAX_COLUMNS + 1))
+        self.assertIn("Query failed", self.query(f"SELECT {wide}"))
+
+    def test_long_search_pattern_is_rejected(self):
+        self.assertIn("Query failed", self.query(f"SELECT 'x' LIKE '{'%x_' * 100}'"))
 
     def test_endless_query_is_stopped(self):
         endless = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT COUNT(*) FROM n"
