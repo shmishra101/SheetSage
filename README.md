@@ -149,7 +149,8 @@ SheetSage/
 
 - Each question is independent. Earlier questions are not remembered.
 - Answers can be wrong. Check important ones against the CSV files.
-- Each query returns at most 50 rows to the model and stops after 5 seconds.
+- Each query returns at most 50 rows and about 50,000 characters to the model, and stops after 5 seconds. Very long cells are cut.
+- A column is treated as numbers only if every value in it is a plain number. Columns with values such as `$5` or `Unlimited` are text, so check answers that compare or add them.
 
 ## Testing
 
