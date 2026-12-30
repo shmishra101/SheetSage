@@ -10,14 +10,14 @@ SheetSage is a command-line assistant that answers plain-English questions about
 ## Features
 
 - Loads every CSV file in a folder and answers questions across them
-- Works with OpenAI or OpenRouter
+- Works with OpenAI, OpenRouter, or a model running on your own machine
 - Is instructed to say so when the answer is not in your files
 - Includes small, fictional sample datasets to try
 
 ## Requirements
 
 - Python 3.11 or newer (check with `python3 --version`)
-- An OpenAI API key or OpenRouter API key
+- An OpenAI API key, an OpenRouter API key, or a local model server such as [Ollama](https://ollama.com)
 
 ## Quick start
 
@@ -38,15 +38,18 @@ Create a local environment file:
 cp .env.example .env
 ```
 
-Uncomment and set one provider key in `.env`:
+Uncomment and set one provider in `.env`:
 
 | Variable | Purpose |
 | --- | --- |
 | `OPENAI_API_KEY` | Use OpenAI directly |
 | `OPENAI_ROUTER_KEY` | Use OpenRouter; takes priority if both keys are set |
 | `OPENAI_BASE_URL` | Optional custom endpoint, used only with `OPENAI_ROUTER_KEY` |
+| `LOCAL_MODEL` | Use this model from a local server; takes priority over both keys |
+| `LOCAL_BASE_URL` | Optional local server address; defaults to Ollama at `http://localhost:11434/v1` |
+| `LOCAL_API_KEY` | Optional, only if your local server requires a key |
 
-Questions and dataset contents are sent to the provider you choose, which may charge for usage.
+With a cloud provider, questions and dataset contents are sent to that provider, which may charge for usage. With a model server on your own machine, they stay there.
 
 Do not commit `.env` or real API keys.
 
@@ -74,9 +77,24 @@ Enter `exit`, `quit`, or `q` to stop.
 
 To see example answers without running anything, open the [demo notebook](examples/demo.ipynb). To run it yourself, also install Jupyter with `pip install notebook`.
 
+## Use a local model
+
+With [Ollama](https://ollama.com) installed and running, download a model and pass its name:
+
+```bash
+ollama pull qwen2.5:3b
+python sheet_sage.py --local-model qwen2.5:3b
+```
+
+To make it the default, set `LOCAL_MODEL` in `.env` instead. No API key is needed, and your cloud keys are never sent to the local server.
+
+Other servers with an OpenAI-compatible API, such as LM Studio, llama.cpp and vLLM, work by setting `LOCAL_BASE_URL`, for example `http://localhost:1234/v1`.
+
+The model must support tool calling. Small models are much less accurate than cloud models: they can miss answers that are in your files. Use the largest one your computer can run comfortably, and check it with questions you know the answers to.
+
 ## How it works
 
-The app, the LangChain agent and the database run on your computer. The language model runs on the provider's servers, and the agent calls it over the internet. The CSV files themselves are not uploaded, but the first rows of each table and the results of each query are sent to the model. For a small table, that can be all of its rows.
+The app, the LangChain agent and the database run on your computer. With a cloud provider, the language model runs on the provider's servers, and the agent calls it over the internet. With a local model, it runs on your computer too. The CSV files themselves are not uploaded, but the first rows of each table and the results of each query are sent to the model. For a small table, that can be all of its rows.
 
 ```mermaid
 flowchart TB
@@ -90,8 +108,8 @@ flowchart TB
         csv[/"CSV files"/]
     end
 
-    subgraph remote["Model provider: OpenAI or OpenRouter"]
-        llm["Language model<br/>gpt-4o-mini"]
+    subgraph remote["Model server: OpenAI, OpenRouter or local"]
+        llm["Language model"]
     end
 
     csv -->|"loaded at startup"| db
@@ -105,7 +123,7 @@ flowchart TB
 
 1. At startup, SheetSage copies each CSV into a temporary in-memory SQLite database.
 2. The agent sends your question to the model, along with each table's name, columns, row count and first two rows.
-3. The model replies with a SQL query. It cannot reach your computer, so it can only ask the agent to run it.
+3. The model replies with a SQL query. It cannot open your files itself, so it can only ask the agent to run it.
 4. The agent runs the query locally, read-only, and sends the resulting rows back to the model.
 5. Steps 3 and 4 repeat if the model needs more data. It then replies with the answer, which SheetSage prints.
 
